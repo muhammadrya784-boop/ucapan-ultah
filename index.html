@@ -1,0 +1,1782 @@
+<!DOCTYPE html>
+<html lang="id" class="dark"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>chocolate_cake.px — Happy Birthday!</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Fonts: JetBrains Mono & Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* Retro-tech dark grid background */
+    body {
+      background-color: #0d1117;
+      background-image:
+        radial-gradient(circle at 50% 42%, rgba(139, 92, 246, 0.12) 0%, rgba(236, 72, 153, 0.05) 30%, transparent 65%),
+        linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+      background-size: 100% 100%, 28px 28px, 28px 28px;
+      touch-action: manipulation;
+    }
+
+    /* Blinking terminal cursor */
+    @keyframes blink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+    .cursor-blink {
+      animation: blink 1s infinite;
+    }
+
+    /* Subtle card border glow */
+    .glass-card {
+      background: rgba(22, 27, 34, 0.78);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(139, 92, 246, 0.25);
+      box-shadow: 0 12px 40px -10px rgba(0, 0, 0, 0.65), 0 0 24px -6px rgba(139, 92, 246, 0.18);
+    }
+
+    /* Toast animation */
+    @keyframes toastPop {
+      0% { opacity: 0; transform: translate(-50%, 10px) scale(0.95); }
+      100% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    }
+    .toast-active {
+      animation: toastPop 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:Inter, sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:JetBrains Mono, monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0px}.bottom-2{bottom:0.5rem}.left-1\/2{left:50%}.top-3{top:0.75rem}.z-20{z-index:20}.z-30{z-index:30}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.mb-1{margin-bottom:0.25rem}.mb-1\.5{margin-bottom:0.375rem}.mb-3{margin-bottom:0.75rem}.mb-3\.5{margin-bottom:0.875rem}.ml-0\.5{margin-left:0.125rem}.ml-1{margin-left:0.25rem}.mt-0\.5{margin-top:0.125rem}.block{display:block}.inline-block{display:inline-block}.flex{display:flex}.hidden{display:none}.h-2\.5{height:0.625rem}.h-3{height:0.75rem}.h-3\.5{height:0.875rem}.h-4{height:1rem}.h-dvh{height:100dvh}.h-full{height:100%}.min-h-0{min-height:0px}.w-1\.5{width:0.375rem}.w-2\.5{width:0.625rem}.w-3\.5{width:0.875rem}.w-4{width:1rem}.w-full{width:100%}.w-screen{width:100vw}.min-w-0{min-width:0px}.max-w-2xl{max-width:42rem}.max-w-md{max-width:28rem}.max-w-xl{max-width:36rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.-translate-x-1\/2{--tw-translate-x:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.select-none{-webkit-user-select:none;user-select:none}.resize-none{resize:none}.list-inside{list-style-position:inside}.list-decimal{list-style-type:decimal}.flex-col{flex-direction:column}.items-start{align-items:flex-start}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.space-y-1\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.375rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.375rem * var(--tw-space-y-reverse))}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-3\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.875rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.875rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.whitespace-nowrap{white-space:nowrap}.whitespace-pre-line{white-space:pre-line}.rounded{border-radius:0.25rem}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-purple-400\/30{border-color:rgb(192 132 252 / 0.3)}.border-white\/10{border-color:rgb(255 255 255 / 0.1)}.border-white\/15{border-color:rgb(255 255 255 / 0.15)}.border-white\/20{border-color:rgb(255 255 255 / 0.2)}.bg-\[\#0d1117\]{--tw-bg-opacity:1;background-color:rgb(13 17 23 / var(--tw-bg-opacity, 1))}.bg-\[\#161b22\]{--tw-bg-opacity:1;background-color:rgb(22 27 34 / var(--tw-bg-opacity, 1))}.bg-\[\#161b22\]\/80{background-color:rgb(22 27 34 / 0.8)}.bg-\[\#161b22\]\/85{background-color:rgb(22 27 34 / 0.85)}.bg-\[\#27c93f\]{--tw-bg-opacity:1;background-color:rgb(39 201 63 / var(--tw-bg-opacity, 1))}.bg-\[\#ff5f56\]{--tw-bg-opacity:1;background-color:rgb(255 95 86 / var(--tw-bg-opacity, 1))}.bg-\[\#ffbd2e\]{--tw-bg-opacity:1;background-color:rgb(255 189 46 / var(--tw-bg-opacity, 1))}.bg-black\/75{background-color:rgb(0 0 0 / 0.75)}.bg-emerald-400{--tw-bg-opacity:1;background-color:rgb(52 211 153 / var(--tw-bg-opacity, 1))}.bg-purple-600{--tw-bg-opacity:1;background-color:rgb(147 51 234 / var(--tw-bg-opacity, 1))}.bg-purple-600\/85{background-color:rgb(147 51 234 / 0.85)}.bg-white\/10{background-color:rgb(255 255 255 / 0.1)}.bg-white\/5{background-color:rgb(255 255 255 / 0.05)}.bg-gradient-to-r{background-image:linear-gradient(to right, var(--tw-gradient-stops))}.from-amber-300{--tw-gradient-from:#fcd34d var(--tw-gradient-from-position);--tw-gradient-to:rgb(252 211 77 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-amber-500{--tw-gradient-from:#f59e0b var(--tw-gradient-from-position);--tw-gradient-to:rgb(245 158 11 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-emerald-500{--tw-gradient-from:#10b981 var(--tw-gradient-from-position);--tw-gradient-to:rgb(16 185 129 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-purple-600\/95{--tw-gradient-from:rgb(147 51 234 / 0.95) var(--tw-gradient-from-position);--tw-gradient-to:rgb(147 51 234 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.via-pink-400{--tw-gradient-to:rgb(244 114 182 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #f472b6 var(--tw-gradient-via-position), var(--tw-gradient-to)}.to-orange-500{--tw-gradient-to:#f97316 var(--tw-gradient-to-position)}.to-pink-600\/95{--tw-gradient-to:rgb(219 39 119 / 0.95) var(--tw-gradient-to-position)}.to-purple-400{--tw-gradient-to:#c084fc var(--tw-gradient-to-position)}.to-teal-500{--tw-gradient-to:#14b8a6 var(--tw-gradient-to-position)}.bg-clip-text{-webkit-background-clip:text;background-clip:text}.p-1{padding:0.25rem}.p-3\.5{padding:0.875rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.pb-4{padding-bottom:1rem}.pt-1{padding-top:0.25rem}.pt-2{padding-top:0.5rem}.pt-3{padding-top:0.75rem}.text-center{text-align:center}.align-middle{vertical-align:middle}.font-mono{font-family:JetBrains Mono, monospace}.font-sans{font-family:Inter, sans-serif}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.leading-relaxed{line-height:1.625}.tracking-tight{letter-spacing:-0.025em}.text-amber-300\/90{color:rgb(252 211 77 / 0.9)}.text-emerald-300{--tw-text-opacity:1;color:rgb(110 231 183 / var(--tw-text-opacity, 1))}.text-emerald-400{--tw-text-opacity:1;color:rgb(52 211 153 / var(--tw-text-opacity, 1))}.text-gray-200{--tw-text-opacity:1;color:rgb(229 231 235 / var(--tw-text-opacity, 1))}.text-gray-300{--tw-text-opacity:1;color:rgb(209 213 219 / var(--tw-text-opacity, 1))}.text-gray-400{--tw-text-opacity:1;color:rgb(156 163 175 / var(--tw-text-opacity, 1))}.text-gray-500{--tw-text-opacity:1;color:rgb(107 114 128 / var(--tw-text-opacity, 1))}.text-gray-950{--tw-text-opacity:1;color:rgb(3 7 18 / var(--tw-text-opacity, 1))}.text-purple-400{--tw-text-opacity:1;color:rgb(192 132 252 / var(--tw-text-opacity, 1))}.text-transparent{color:transparent}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.underline{-webkit-text-decoration-line:underline;text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.accent-purple-500{accent-color:#a855f7}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color), 0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-orange-950\/40{--tw-shadow-color:rgb(67 20 7 / 0.4);--tw-shadow:var(--tw-shadow-colored)}.backdrop-blur-md{--tw-backdrop-blur:blur(12px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-colors{transition-property:color, background-color, border-color, fill, stroke, -webkit-text-decoration-color;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, -webkit-text-decoration-color;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-opacity{transition-property:opacity;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-500{transition-duration:500ms}.hover\:bg-\[\#21262d\]:hover{--tw-bg-opacity:1;background-color:rgb(33 38 45 / var(--tw-bg-opacity, 1))}.hover\:bg-purple-500:hover{--tw-bg-opacity:1;background-color:rgb(168 85 247 / var(--tw-bg-opacity, 1))}.hover\:bg-white\/10:hover{background-color:rgb(255 255 255 / 0.1)}.hover\:bg-white\/15:hover{background-color:rgb(255 255 255 / 0.15)}.hover\:from-amber-400:hover{--tw-gradient-from:#fbbf24 var(--tw-gradient-from-position);--tw-gradient-to:rgb(251 191 36 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:from-emerald-400:hover{--tw-gradient-from:#34d399 var(--tw-gradient-from-position);--tw-gradient-to:rgb(52 211 153 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:to-orange-400:hover{--tw-gradient-to:#fb923c var(--tw-gradient-to-position)}.hover\:to-teal-400:hover{--tw-gradient-to:#2dd4bf var(--tw-gradient-to-position)}.hover\:text-purple-300:hover{--tw-text-opacity:1;color:rgb(216 180 254 / var(--tw-text-opacity, 1))}.hover\:text-white:hover{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.focus\:border-purple-400:focus{--tw-border-opacity:1;border-color:rgb(192 132 252 / var(--tw-border-opacity, 1))}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.active\:scale-95:active{--tw-scale-x:.95;--tw-scale-y:.95;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}@media (min-width: 640px){.sm\:inline{display:inline}.sm\:flex-none{flex:none}.sm\:p-5{padding:1.25rem}.sm\:pb-6{padding-bottom:1.5rem}.sm\:pt-5{padding-top:1.25rem}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-xl{font-size:1.25rem;line-height:1.75rem}.sm\:text-xs{font-size:0.75rem;line-height:1rem}}</style><script id="gift-config-script">window.__GIFT_CONFIG__ = {"nama":"Keyla","pesan":"Semoga panjang umur, sehat selalu, makin bahagia, dan semua yang lu semogakan tercapai. Makasih juga udah sempat bikin hari-hari gua yang flat jadi berwarna, walau akhirnya balik lagi ke setelan pabrik.","pengirim":"Seseorang yang selalu ada","hideControls":true};</script></head>
+<body class="text-gray-200 font-sans antialiased h-dvh w-screen overflow-hidden flex flex-col justify-between select-none">
+
+  <!-- 1. TOP HEADER: Minimalist Coding Terminal + Edit Button -->
+  <header class="w-full max-w-2xl mx-auto px-4 pt-3 sm:pt-5 flex items-start justify-between gap-2 z-20 shrink-0">
+    <div class="font-mono text-[11px] sm:text-xs leading-relaxed bg-[#161b22]/80 border border-white/10 rounded-xl px-3.5 py-2.5 shadow-lg backdrop-blur-md flex-1 min-w-0">
+      <div class="flex items-center gap-1.5 mb-1">
+        <span class="w-2.5 h-2.5 rounded-full bg-[#ff5f56]"></span>
+        <span class="w-2.5 h-2.5 rounded-full bg-[#ffbd2e]"></span>
+        <span class="w-2.5 h-2.5 rounded-full bg-[#27c93f]"></span>
+        <span class="text-gray-500 ml-1 text-[10px]">chocolate_cake.px</span>
+      </div>
+      <div class="text-emerald-400 truncate">
+        <span id="typing-line-1"></span><span id="cursor-1" class="inline-block w-1.5 h-3 bg-emerald-400 align-middle ml-0.5 cursor-blink"></span>
+      </div>
+    </div>
+
+    <!-- Subtle Action Buttons (Edit & Share) -->
+    <div id="header-actions" class="flex items-center gap-1.5 shrink-0">
+      <button id="open-share-btn" type="button" class="bg-purple-600/85 hover:bg-purple-500 active:scale-95 border border-purple-400/30 text-white text-xs font-mono px-3 py-2.5 rounded-xl shadow-lg backdrop-blur-md transition-all cursor-pointer flex items-center gap-1.5" title="Bagikan / Buat Link">
+        <span>🔗</span>
+        <span class="hidden sm:inline">Share</span>
+      </button>
+
+      <button id="open-edit-btn" type="button" class="bg-[#161b22]/85 hover:bg-[#21262d] active:scale-95 border border-white/10 text-gray-300 hover:text-white text-xs font-mono px-3 py-2.5 rounded-xl shadow-lg backdrop-blur-md transition-all cursor-pointer flex items-center gap-1.5" title="Edit Nama &amp; Pesan">
+        <span>⚙️</span>
+        <span class="hidden sm:inline">Edit</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 2. CENTER AREA: Interactive Pixel-Art Chocolate Cake Canvas -->
+  <main class="relative flex-1 w-full min-h-0 flex items-center justify-center overflow-hidden">
+    <canvas id="cake-canvas" class="w-full h-full block cursor-pointer" width="948" height="505"></canvas>
+
+    <!-- Subtle Interaction Hint -->
+    <div id="canvas-hint" class="absolute bottom-2 left-1/2 -translate-x-1/2 text-[11px] font-mono text-gray-500 pointer-events-none transition-opacity duration-500 whitespace-nowrap">
+      ✨ sentuh kue atau klik lilin untuk interaksi
+    </div>
+
+    <!-- Celebratory Toast when candle is blown -->
+    <div id="wish-toast" class="hidden absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-gradient-to-r from-purple-600/95 to-pink-600/95 text-white text-xs sm:text-sm font-medium px-4 py-2 rounded-full shadow-xl border border-white/20 backdrop-blur-md whitespace-nowrap">
+      🎉 Make a wish! Semoga semua doamu tercapai ✨
+    </div>
+  </main>
+
+  <!-- 3. BOTTOM AREA: HTS Birthday Message Card & Action Buttons -->
+  <footer class="w-full max-w-xl mx-auto px-4 pb-4 sm:pb-6 z-20 shrink-0">
+    <div class="glass-card rounded-2xl p-4 sm:p-5 text-center">
+      <!-- Title -->
+      <h1 class="text-lg sm:text-xl font-bold text-white tracking-tight mb-1.5">
+        Happy Birthday ya, <span id="display-nama" class="text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-pink-400 to-purple-400">Keyla</span>! 🍫✨
+      </h1>
+
+      <!-- Message -->
+      <p id="display-pesan" class="text-gray-300 text-xs sm:text-sm leading-relaxed mb-3 whitespace-pre-line">Semoga panjang umur, sehat selalu, makin bahagia, dan semua yang lu semogakan tercapai. Makasih juga udah sempat bikin hari-hari gua yang flat jadi berwarna, walau akhirnya balik lagi ke setelan pabrik.</p>
+
+      <!-- Sender -->
+      <div class="text-[11px] font-mono text-gray-400 mb-3.5">
+        — dari <span id="display-pengirim" class="text-gray-200">Seseorang yang selalu ada</span> 🤍
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="flex items-center justify-center gap-2.5">
+        <button id="candle-btn" type="button" class="flex-1 sm:flex-none bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-95 text-gray-950 font-semibold text-xs sm:text-sm px-4 py-2.5 rounded-xl transition-all cursor-pointer shadow-lg shadow-orange-950/40 flex items-center justify-center gap-1.5">
+          <span id="candle-btn-icon">🕯️</span>
+          <span id="candle-btn-text">Tiup Lilin</span>
+        </button>
+
+        <button id="replay-btn" type="button" class="flex-1 sm:flex-none bg-white/10 hover:bg-white/15 active:scale-95 border border-white/10 text-gray-200 font-medium text-xs sm:text-sm px-4 py-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5">
+          <span>▶</span>
+          <span>Replay Animasi</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 4. CUSTOMIZATION MODAL -->
+  <div id="edit-modal" class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm items-center justify-center p-4 hidden">
+    <div class="w-full max-w-md bg-[#161b22] border border-white/15 rounded-2xl shadow-2xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+        <h2 class="font-semibold text-white text-sm sm:text-base flex items-center gap-2">
+          <span>⚙️</span> Edit Ucapan
+        </h2>
+        <button id="close-edit-btn" type="button" class="text-gray-400 hover:text-white p-1 cursor-pointer">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+          </svg>
+        </button>
+      </div>
+
+      <form id="edit-form" class="p-5 space-y-3.5">
+        <div>
+          <label for="input-nama" class="block text-xs font-mono text-gray-400 mb-1">Nama Dia</label>
+          <input id="input-nama" type="text" maxlength="35" class="w-full bg-[#0d1117] border border-white/15 focus:border-purple-400 focus:outline-none rounded-lg px-3 py-2 text-sm text-white" required="">
+        </div>
+
+        <div>
+          <label for="input-pesan" class="block text-xs font-mono text-gray-400 mb-1">Pesan Ulang Tahun</label>
+          <textarea id="input-pesan" rows="3" maxlength="280" class="w-full bg-[#0d1117] border border-white/15 focus:border-purple-400 focus:outline-none rounded-lg px-3 py-2 text-sm text-white resize-none leading-relaxed" required=""></textarea>
+        </div>
+
+        <div>
+          <label for="input-pengirim" class="block text-xs font-mono text-gray-400 mb-1">Nama Pengirim</label>
+          <input id="input-pengirim" type="text" maxlength="45" class="w-full bg-[#0d1117] border border-white/15 focus:border-purple-400 focus:outline-none rounded-lg px-3 py-2 text-sm text-white" required="">
+        </div>
+
+        <div class="pt-2 flex justify-end gap-2">
+          <button id="cancel-edit-btn" type="button" class="px-4 py-2 rounded-lg text-xs sm:text-sm text-gray-300 bg-white/5 hover:bg-white/10 transition-colors cursor-pointer">
+            Batal
+          </button>
+          <button type="submit" class="px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold text-white bg-purple-600 hover:bg-purple-500 transition-colors cursor-pointer">
+            Simpan
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 5. SHARE & LINK GENERATOR MODAL -->
+  <div id="share-modal" class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm items-center justify-center p-4 hidden">
+    <div class="w-full max-w-md bg-[#161b22] border border-white/15 rounded-2xl shadow-2xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+        <h2 class="font-semibold text-white text-sm sm:text-base flex items-center gap-2">
+          <span>🔗</span> Buat Link Share untuk Keyla
+        </h2>
+        <button id="close-share-btn" type="button" class="text-gray-400 hover:text-white p-1 cursor-pointer">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="p-5 space-y-4">
+        <!-- Hosted Link Copy Box -->
+        <div id="hosted-link-box" class="space-y-1.5">
+          <label for="share-url-input" class="block text-xs font-mono text-gray-400">Link Ucapan (Mode Hadiah)</label>
+          <div class="flex gap-2">
+            <input id="share-url-input" type="text" readonly="" class="flex-1 bg-[#0d1117] border border-white/15 rounded-lg px-3 py-2 text-xs font-mono text-gray-300 focus:outline-none">
+            <button id="copy-link-btn" type="button" class="px-3.5 py-2 rounded-lg text-xs font-semibold text-white bg-purple-600 hover:bg-purple-500 active:scale-95 transition-all cursor-pointer shrink-0">
+              Salin
+            </button>
+          </div>
+          <p id="preview-warning" class="text-[11px] text-amber-300/90 leading-relaxed">
+            ⚠️ Kamu masih di mode Preview lokal. Download file di bawah lalu upload gratis supaya jadi link yang bisa dibuka di HP dia.
+          </p>
+        </div>
+
+        <!-- Download Ready-to-Upload HTML -->
+        <div class="bg-[#0d1117] border border-white/10 rounded-xl p-3.5 space-y-3">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h3 class="text-xs sm:text-sm font-semibold text-white">Cara Jadiin Link Asli (Gratis, 30 Detik)</h3>
+              <p class="text-[11px] text-gray-400 mt-0.5">Download file ini lalu upload untuk dapat link siap kirim ke WA/DM:</p>
+            </div>
+          </div>
+
+          <label class="flex items-center gap-2 text-xs text-gray-300 cursor-pointer select-none">
+            <input id="hide-controls-checkbox" type="checkbox" checked="" class="rounded accent-purple-500 w-3.5 h-3.5">
+            <span>Sembunyikan tombol Edit &amp; Share saat dia buka</span>
+          </label>
+
+          <button id="download-html-btn" type="button" class="w-full bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 active:scale-95 text-gray-950 font-semibold text-xs sm:text-sm py-2.5 px-4 rounded-xl transition-all cursor-pointer shadow-lg flex items-center justify-center gap-1.5">
+            <span>⬇️</span>
+            <span>Download index.html (Siap Upload)</span>
+          </button>
+
+          <ol class="text-[11px] text-gray-400 space-y-1.5 list-decimal list-inside leading-relaxed pt-1">
+            <li>Klik tombol <strong class="text-gray-200">Download index.html</strong> di atas.</li>
+            <li>Buka <a href="https://tiiny.host" target="_blank" rel="noopener noreferrer" class="text-purple-400 underline hover:text-purple-300">tiiny.host</a> atau <a href="https://app.netlify.com/drop" target="_blank" rel="noopener noreferrer" class="text-purple-400 underline hover:text-purple-300">app.netlify.com/drop</a>.</li>
+            <li>Upload file <code class="text-emerald-300">index.html</code> tadi, lalu salin link-nya &amp; kirim ke Keyla!</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN SCRIPT: Pixel-Art Chocolate Cake Particle System -->
+  <script>
+    /**
+     * ==========================================
+     * 1. STATE & CUSTOMIZATION DATA
+     * ==========================================
+     */
+    const state = {
+      nama: "Keyla",
+      pesan: "Semoga panjang umur, sehat selalu, makin bahagia, dan semua yang lu semogakan tercapai. Makasih juga udah sempat bikin hari-hari gua yang flat jadi berwarna, walau akhirnya balik lagi ke setelan pabrik.",
+      pengirim: "Seseorang yang selalu ada",
+      candlesLit: true
+    };
+
+    // Load baked gift config or URL parameters if present
+    function loadConfigFromSource() {
+      let hideControls = false;
+
+      if (window.__GIFT_CONFIG__) {
+        if (window.__GIFT_CONFIG__.nama) state.nama = window.__GIFT_CONFIG__.nama;
+        if (window.__GIFT_CONFIG__.pesan) state.pesan = window.__GIFT_CONFIG__.pesan;
+        if (window.__GIFT_CONFIG__.pengirim) state.pengirim = window.__GIFT_CONFIG__.pengirim;
+        if (window.__GIFT_CONFIG__.hideControls) hideControls = true;
+      }
+
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('to')) state.nama = params.get('to');
+        if (params.get('msg')) state.pesan = params.get('msg');
+        if (params.get('from')) state.pengirim = params.get('from');
+        if (params.get('gift') === '1') hideControls = true;
+      } catch (err) {
+        console.error('URL params parse error:', err);
+      }
+
+      if (hideControls) {
+        const headerActions = document.getElementById('header-actions');
+        if (headerActions) headerActions.classList.add('hidden');
+      }
+    }
+
+    // DOM Elements
+    const typingLine1 = document.getElementById('typing-line-1');
+    const displayNama = document.getElementById('display-nama');
+    const displayPesan = document.getElementById('display-pesan');
+    const displayPengirim = document.getElementById('display-pengirim');
+
+    const candleBtn = document.getElementById('candle-btn');
+    const candleBtnIcon = document.getElementById('candle-btn-icon');
+    const candleBtnText = document.getElementById('candle-btn-text');
+    const replayBtn = document.getElementById('replay-btn');
+    const wishToast = document.getElementById('wish-toast');
+    const canvasHint = document.getElementById('canvas-hint');
+
+    // Modal DOM Elements
+    const editModal = document.getElementById('edit-modal');
+    const openEditBtn = document.getElementById('open-edit-btn');
+    const closeEditBtn = document.getElementById('close-edit-btn');
+    const cancelEditBtn = document.getElementById('cancel-edit-btn');
+    const editForm = document.getElementById('edit-form');
+    const inputNama = document.getElementById('input-nama');
+    const inputPesan = document.getElementById('input-pesan');
+    const inputPengirim = document.getElementById('input-pengirim');
+
+    // Share Modal DOM Elements
+    const shareModal = document.getElementById('share-modal');
+    const openShareBtn = document.getElementById('open-share-btn');
+    const closeShareBtn = document.getElementById('close-share-btn');
+    const shareUrlInput = document.getElementById('share-url-input');
+    const copyLinkBtn = document.getElementById('copy-link-btn');
+    const previewWarning = document.getElementById('preview-warning');
+    const hideControlsCheckbox = document.getElementById('hide-controls-checkbox');
+    const downloadHtmlBtn = document.getElementById('download-html-btn');
+
+    /**
+     * ==========================================
+     * 2. TERMINAL TYPING & UI SYNC
+     * ==========================================
+     */
+    let typingTimer = null;
+
+    function runTerminalTyping() {
+      if (typingTimer) clearTimeout(typingTimer);
+      const commandText = `> render_cake({ to: "${state.nama}", flavor: "chocolate" })`;
+      typingLine1.textContent = '';
+      let index = 0;
+
+      function typeChar() {
+        if (index < commandText.length) {
+          typingLine1.textContent += commandText.charAt(index);
+          index++;
+          typingTimer = setTimeout(typeChar, 32);
+        }
+      }
+      typeChar();
+    }
+
+    function syncUI() {
+      displayNama.textContent = state.nama;
+      displayPesan.textContent = state.pesan;
+      displayPengirim.textContent = state.pengirim;
+      runTerminalTyping();
+    }
+
+    // Modal Controls
+    function openEditModal() {
+      inputNama.value = state.nama;
+      inputPesan.value = state.pesan;
+      inputPengirim.value = state.pengirim;
+      editModal.classList.remove('hidden');
+      editModal.classList.add('flex');
+    }
+
+    function closeEditModal() {
+      editModal.classList.add('hidden');
+      editModal.classList.remove('flex');
+    }
+
+    openEditBtn.addEventListener('click', openEditModal);
+    closeEditBtn.addEventListener('click', closeEditModal);
+    cancelEditBtn.addEventListener('click', closeEditModal);
+    editModal.addEventListener('click', (e) => {
+      if (e.target === editModal) closeEditModal();
+    });
+
+    editForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      state.nama = inputNama.value.trim() || "Keyla";
+      state.pesan = inputPesan.value.trim() || state.pesan;
+      state.pengirim = inputPengirim.value.trim() || "Seseorang yang selalu ada";
+      syncUI();
+      closeEditModal();
+    });
+
+    // Share Modal Controls & Link Generator
+    function isHostedEnvironment() {
+      const protocol = window.location.protocol;
+      const host = window.location.hostname;
+      return (protocol === 'http:' || protocol === 'https:') && host && !host.includes('localhost') && !host.includes('127.0.0.1');
+    }
+
+    function buildShareUrl() {
+      const base = `${window.location.origin}${window.location.pathname}`;
+      const params = new URLSearchParams({
+        to: state.nama,
+        msg: state.pesan,
+        from: state.pengirim,
+        gift: hideControlsCheckbox.checked ? '1' : '0'
+      });
+      return `${base}?${params.toString()}`;
+    }
+
+    function openShareModal() {
+      if (isHostedEnvironment()) {
+        shareUrlInput.value = buildShareUrl();
+        previewWarning.classList.add('hidden');
+      } else {
+        shareUrlInput.value = 'Upload index.html dulu agar jadi link publik';
+        previewWarning.classList.remove('hidden');
+      }
+      shareModal.classList.remove('hidden');
+      shareModal.classList.add('flex');
+    }
+
+    function closeShareModal() {
+      shareModal.classList.add('hidden');
+      shareModal.classList.remove('flex');
+    }
+
+    openShareBtn.addEventListener('click', openShareModal);
+    closeShareBtn.addEventListener('click', closeShareModal);
+    shareModal.addEventListener('click', (e) => {
+      if (e.target === shareModal) closeShareModal();
+    });
+
+    hideControlsCheckbox.addEventListener('change', () => {
+      if (isHostedEnvironment()) {
+        shareUrlInput.value = buildShareUrl();
+      }
+    });
+
+    copyLinkBtn.addEventListener('click', () => {
+      if (!isHostedEnvironment()) {
+        showToast('⬇️ Download index.html dulu lalu upload ke tiiny.host ya!');
+        return;
+      }
+      shareUrlInput.select();
+      shareUrlInput.setSelectionRange(0, 99999);
+      try {
+        document.execCommand('copy');
+        showToast('✅ Link ucapan berhasil disalin!');
+      } catch (err) {
+        console.error('Copy failed:', err);
+        showToast('Salin link secara manual dari kotak teks di atas.');
+      }
+    });
+
+    // Download standalone index.html with current custom message baked in
+    downloadHtmlBtn.addEventListener('click', () => {
+      try {
+        const clone = document.documentElement.cloneNode(true);
+
+        // Ensure modals are hidden and clean in downloaded file
+        const clonedShareModal = clone.querySelector('#share-modal');
+        if (clonedShareModal) {
+          clonedShareModal.classList.add('hidden');
+          clonedShareModal.classList.remove('flex');
+        }
+        const clonedEditModal = clone.querySelector('#edit-modal');
+        if (clonedEditModal) {
+          clonedEditModal.classList.add('hidden');
+          clonedEditModal.classList.remove('flex');
+        }
+        const clonedToast = clone.querySelector('#wish-toast');
+        if (clonedToast) {
+          clonedToast.classList.add('hidden');
+        }
+        const clonedTyping = clone.querySelector('#typing-line-1');
+        if (clonedTyping) {
+          clonedTyping.textContent = '';
+        }
+
+        // Remove any previous baked config script
+        const oldConfig = clone.querySelector('#gift-config-script');
+        if (oldConfig) oldConfig.remove();
+
+        // Inject current state & hideControls preference
+        const configScript = document.createElement('script');
+        configScript.id = 'gift-config-script';
+        const safeConfig = JSON.stringify({
+          nama: state.nama,
+          pesan: state.pesan,
+          pengirim: state.pengirim,
+          hideControls: hideControlsCheckbox.checked
+        }).replace(/</g, '\\u003c');
+        configScript.textContent = `window.__GIFT_CONFIG__ = ${safeConfig};`;
+
+        const head = clone.querySelector('head');
+        if (head) head.appendChild(configScript);
+
+        const htmlContent = '<!DOCTYPE html>\n' + clone.outerHTML;
+        const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'index.html';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+
+        showToast('✅ index.html terunduh! Tinggal upload ke tiiny.host');
+      } catch (err) {
+        console.error('Download error:', err);
+        showToast('Gagal mengunduh file. Coba salin kode dari editor.');
+      }
+    });
+
+    /**
+     * ==========================================
+     * 3. PIXEL-ART CHOCOLATE CAKE BLUEPRINT
+     * ==========================================
+     * Legend:
+     * . = empty
+     * F = flame outer (orange/amber)
+     * Y = flame core (bright yellow)
+     * W = candle wax (cream/white)
+     * P = candle stripe (pink)
+     * R = red cherry
+     * H = cherry highlight
+     * G = dark chocolate ganache / drip
+     * D = ganache highlight
+     * C = chocolate sponge cake
+     * B = darker chocolate sponge shadow
+     * M = vanilla/mocha cream filling
+     * S = sprinkle pink
+     * K = sprinkle cyan
+     * L = sprinkle yellow
+     * T = plate top (light gray)
+     * U = plate shadow (slate)
+     */
+    const CAKE_GRID = [
+      "............F.....F.....F............",
+      "...........FYF...FYF...FYF...........",
+      "............F.....F.....F............",
+      "............W.....W.....W............",
+      "............P.....P.....P............",
+      "............W.....W.....W............",
+      "............P.....P.....P............",
+      "..........R.W...R.W...R.W.R..........",
+      ".........RHRW..RHRW..RHRWRHR.........",
+      "........GGGGGGGGGGGGGGGGGGGGG........",
+      ".......GDDGGGGGGGGGGGGGGGGGGGG.......",
+      "......GGGGGGGGGGGGGGGGGGGGGGGGG......",
+      "......GGGGSGGGGKGGGLGGGGSGGGGGG......",
+      "......GGGCGGGGGGGCGGGGGGGCGGGGG......",
+      "......GGCCCGGKGGCCCGGSGGCCCGGGG......",
+      "......GCCCCCGCCCGCCCCCCCGCCCGGB......",
+      "......CCCCCCCGCCCCCCCCCCCCCCCBB......",
+      "......MMMMMMMMMMMMMMMMMMMMMMMBB......",
+      "......MMMMMMMMMMMMMMMMMMMMMMMBB......",
+      "......CCCCCCCCCCCCCCCCCCCCCCCBB......",
+      ".....GGGGGGGGGGGGGGGGGGGGGGGGGGG.....",
+      "....GDDGGGGGGGGGGGGGGGGGGGGGGGGGG....",
+      "....GGGGGLGGGGSGGGGKGGGGGLGGGGGGG....",
+      "....GGGCCGGGGGGGCCGGGGGGGCCGGGGGG....",
+      "....GGCCCCGGSGGCCCCGGKGGCCCCGGGGB....",
+      "....GCCCCCCGCCCCCCCCCCCCCCCCCCGBB....",
+      "....CCCCCCCCCCCCCCCCCCCCCCCCCCCBB....",
+      "....MMMMMMMMMMMMMMMMMMMMMMMMMMMBB....",
+      "....MMMMMMMMMMMMMMMMMMMMMMMMMMMBB....",
+      "....CCCCCCCCCCCCCCCCCCCCCCCCCCCBB....",
+      "....CCCCCCCCCCCCCCCCCCCCCCCCCCBBB....",
+      "....BBBBBBBBBBBBBBBBBBBBBBBBBBBBB....",
+      "..TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT..",
+      ".TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT.",
+      "...UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU..."
+    ];
+
+    const COLOR_MAP = {
+      F: '#f97316',
+      Y: '#fef08a',
+      W: '#f8fafc',
+      P: '#f472b6',
+      R: '#ef4444',
+      H: '#fecaca',
+      G: '#3e2115',
+      D: '#5c3322',
+      C: '#6d3b26',
+      B: '#4a2517',
+      M: '#f5deb3',
+      S: '#f472b6',
+      K: '#38bdf8',
+      L: '#fde047',
+      T: '#cbd5e1',
+      U: '#64748b'
+    };
+
+    /**
+     * ==========================================
+     * 4. PARTICLE ENGINE & CANVAS RENDERING
+     * ==========================================
+     */
+    const canvas = document.getElementById('cake-canvas');
+    const ctx = canvas.getContext('2d');
+
+    let canvasWidth = 0;
+    let canvasHeight = 0;
+    let pixelSize = 8;
+    let cakeParticles = [];
+    let flameParticles = [];
+    let smokeParticles = [];
+    let confettiParticles = [];
+    let pointer = { x: -9999, y: -9999, active: false };
+    let flameZone = { x: 0, y: 0, w: 0, h: 0 };
+    let toastTimer = null;
+    let frameCount = 0;
+
+    // Cake pixel particle with spring-back physics
+    class CakeParticle {
+      constructor(targetX, targetY, color, type) {
+        this.targetX = targetX;
+        this.targetY = targetY;
+        this.color = color;
+        this.type = type; // 'cake' | 'flame'
+
+        // Spawn scattered around canvas
+        const angle = Math.random() * Math.PI * 2;
+        const radius = Math.max(canvasWidth, canvasHeight) * (0.45 + Math.random() * 0.45);
+        this.x = canvasWidth / 2 + Math.cos(angle) * radius;
+        this.y = canvasHeight / 2 + Math.sin(angle) * radius;
+        this.vx = (Math.random() - 0.5) * 6;
+        this.vy = (Math.random() - 0.5) * 6;
+        this.ease = 0.065 + Math.random() * 0.045;
+        this.friction = 0.84;
+        this.flickerOffset = Math.random() * Math.PI * 2;
+      }
+
+      scatter() {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 12 + Math.random() * 22;
+        this.vx = Math.cos(angle) * speed;
+        this.vy = Math.sin(angle) * speed;
+      }
+
+      update() {
+        // Spring toward target
+        const dx = this.targetX - this.x;
+        const dy = this.targetY - this.y;
+        this.vx += dx * this.ease;
+        this.vy += dy * this.ease;
+
+        // Interactive repulsion when touching/hovering
+        if (pointer.active) {
+          const pdx = this.x - pointer.x;
+          const pdy = this.y - pointer.y;
+          const dist = Math.sqrt(pdx * pdx + pdy * pdy);
+          const repulseRadius = Math.max(55, pixelSize * 8);
+
+          if (dist < repulseRadius && dist > 0.01) {
+            const force = (repulseRadius - dist) / repulseRadius;
+            this.vx += (pdx / dist) * force * 6.5;
+            this.vy += (pdy / dist) * force * 6.5;
+          }
+        }
+
+        this.vx *= this.friction;
+        this.vy *= this.friction;
+        this.x += this.vx;
+        this.y += this.vy;
+      }
+
+      draw(ctx) {
+        if (this.type === 'flame') {
+          if (!state.candlesLit) return;
+          const sway = Math.sin(frameCount * 0.16 + this.flickerOffset) * (pixelSize * 0.25);
+          const lift = Math.cos(frameCount * 0.22 + this.flickerOffset) * (pixelSize * 0.2);
+
+          ctx.save();
+          ctx.shadowColor = '#f59e0b';
+          ctx.shadowBlur = pixelSize * 1.8;
+          ctx.fillStyle = this.color;
+          ctx.fillRect(
+            Math.round(this.x + sway),
+            Math.round(this.y + lift),
+            Math.ceil(pixelSize - 0.6),
+            Math.ceil(pixelSize - 0.6)
+          );
+          ctx.restore();
+          return;
+        }
+
+        ctx.fillStyle = this.color;
+        ctx.fillRect(
+          Math.round(this.x),
+          Math.round(this.y),
+          Math.ceil(pixelSize - 0.5),
+          Math.ceil(pixelSize - 0.5)
+        );
+      }
+    }
+
+    // Smoke particle after blowing candles
+    class SmokeParticle {
+      constructor(x, y) {
+        this.x = x + (Math.random() - 0.5) * pixelSize * 2;
+        this.y = y;
+        this.vx = (Math.random() - 0.5) * 0.8;
+        this.vy = -(1.1 + Math.random() * 1.4);
+        this.size = pixelSize * (0.7 + Math.random() * 0.5);
+        this.alpha = 0.85;
+        this.decay = 0.014 + Math.random() * 0.012;
+      }
+
+      update() {
+        this.x += this.vx + Math.sin(frameCount * 0.08 + this.y * 0.04) * 0.35;
+        this.y += this.vy;
+        this.alpha -= this.decay;
+      }
+
+      draw(ctx) {
+        if (this.alpha <= 0) return;
+        ctx.fillStyle = `rgba(203, 213, 225, ${this.alpha})`;
+        ctx.fillRect(Math.round(this.x), Math.round(this.y), Math.ceil(this.size), Math.ceil(this.size));
+      }
+    }
+
+    // Pixel confetti burst
+    class ConfettiParticle {
+      constructor(x, y) {
+        const colors = ['#f472b6', '#a78bfa', '#38bdf8', '#fde047', '#34d399', '#fb923c'];
+        this.x = x;
+        this.y = y;
+        const angle = -Math.PI / 2 + (Math.random() - 0.5) * 2.2;
+        const speed = 4 + Math.random() * 9;
+        this.vx = Math.cos(angle) * speed;
+        this.vy = Math.sin(angle) * speed - 2;
+        this.gravity = 0.16;
+        this.size = Math.max(4, pixelSize * (0.65 + Math.random() * 0.5));
+        this.color = colors[Math.floor(Math.random() * colors.length)];
+        this.alpha = 1;
+        this.decay = 0.008 + Math.random() * 0.007;
+      }
+
+      update() {
+        this.vy += this.gravity;
+        this.vx *= 0.99;
+        this.x += this.vx;
+        this.y += this.vy;
+        this.alpha -= this.decay;
+      }
+
+      draw(ctx) {
+        if (this.alpha <= 0) return;
+        ctx.fillStyle = this.color;
+        ctx.globalAlpha = Math.max(0, this.alpha);
+        ctx.fillRect(Math.round(this.x), Math.round(this.y), Math.ceil(this.size), Math.ceil(this.size));
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    /**
+     * Build/Rebuild cake particles based on current canvas dimensions
+     */
+    function buildCakeParticles(scatterImmediately = false) {
+      const rows = CAKE_GRID.length;
+      const cols = CAKE_GRID[0].length;
+
+      // Fit cake nicely with padding
+      const maxCakeW = canvasWidth * 0.86;
+      const maxCakeH = canvasHeight * 0.82;
+      pixelSize = Math.max(4, Math.min(Math.floor(maxCakeW / cols), Math.floor(maxCakeH / rows), 13));
+
+      const totalW = cols * pixelSize;
+      const totalH = rows * pixelSize;
+      const offsetX = (canvasWidth - totalW) / 2;
+      const offsetY = (canvasHeight - totalH) / 2;
+
+      cakeParticles = [];
+      flameParticles = [];
+
+      let minFX = Infinity, minFY = Infinity, maxFX = -Infinity, maxFY = -Infinity;
+
+      for (let r = 0; r < rows; r++) {
+        const rowStr = CAKE_GRID[r];
+        for (let c = 0; c < cols; c++) {
+          const ch = rowStr[c];
+          if (ch === '.' || !COLOR_MAP[ch]) continue;
+
+          const tx = offsetX + c * pixelSize;
+          const ty = offsetY + r * pixelSize;
+          const isFlame = ch === 'F' || ch === 'Y';
+          const p = new CakeParticle(tx, ty, COLOR_MAP[ch], isFlame ? 'flame' : 'cake');
+
+          if (!scatterImmediately) {
+            // Smooth initial gather from edges
+            p.vx = (Math.random() - 0.5) * 4;
+            p.vy = (Math.random() - 0.5) * 4;
+          }
+
+          if (isFlame) {
+            flameParticles.push(p);
+            minFX = Math.min(minFX, tx);
+            minFY = Math.min(minFY, ty);
+            maxFX = Math.max(maxFX, tx + pixelSize);
+            maxFY = Math.max(maxFY, ty + pixelSize);
+          } else {
+            cakeParticles.push(p);
+          }
+        }
+      }
+
+      // Generous hit area around candles/flames
+      flameZone = {
+        x: minFX - pixelSize * 3,
+        y: minFY - pixelSize * 3,
+        w: (maxFX - minFX) + pixelSize * 6,
+        h: (maxFY - minFY) + pixelSize * 8
+      };
+    }
+
+    function resizeCanvas() {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      canvasWidth = rect.width;
+      canvasHeight = rect.height;
+      canvas.width = Math.floor(canvasWidth * dpr);
+      canvas.height = Math.floor(canvasHeight * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      buildCakeParticles(false);
+    }
+
+    /**
+     * ==========================================
+     * 5. CANDLE BLOW / RELIGHT & REPLAY ACTIONS
+     * ==========================================
+     */
+    function showToast(message) {
+      wishToast.textContent = message;
+      wishToast.classList.remove('hidden', 'toast-active');
+      void wishToast.offsetWidth; // trigger reflow
+      wishToast.classList.add('toast-active');
+
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        wishToast.classList.add('hidden');
+      }, 3600);
+    }
+
+    function spawnConfettiBurst(count = 75) {
+      const originX = canvasWidth / 2;
+      const originY = flameZone.y + flameZone.h * 0.4;
+      for (let i = 0; i < count; i++) {
+        confettiParticles.push(new ConfettiParticle(originX, originY));
+      }
+    }
+
+    function updateCandleButtonUI() {
+      if (state.candlesLit) {
+        candleBtnIcon.textContent = '🕯️';
+        candleBtnText.textContent = 'Tiup Lilin';
+      } else {
+        candleBtnIcon.textContent = '🔥';
+        candleBtnText.textContent = 'Nyalakan Lilin';
+      }
+    }
+
+    function toggleCandles() {
+      state.candlesLit = !state.candlesLit;
+      updateCandleButtonUI();
+
+      if (!state.candlesLit) {
+        // Spawn pixel smoke at each flame pixel
+        flameParticles.forEach((fp, idx) => {
+          if (idx % 2 === 0) {
+            smokeParticles.push(new SmokeParticle(fp.targetX, fp.targetY));
+            smokeParticles.push(new SmokeParticle(fp.targetX, fp.targetY - pixelSize));
+          }
+        });
+        spawnConfettiBurst(85);
+        showToast(`🎉 Make a wish, ${state.nama}! Semoga semua doamu tercapai ✨`);
+      } else {
+        showToast('🔥 Lilin dinyalakan lagi!');
+      }
+    }
+
+    function replayAnimation() {
+      state.candlesLit = true;
+      updateCandleButtonUI();
+      smokeParticles = [];
+      confettiParticles = [];
+      buildCakeParticles(false);
+      cakeParticles.forEach((p) => p.scatter());
+      flameParticles.forEach((p) => p.scatter());
+      runTerminalTyping();
+    }
+
+    candleBtn.addEventListener('click', toggleCandles);
+    replayBtn.addEventListener('click', replayAnimation);
+
+    /**
+     * ==========================================
+     * 6. POINTER & TOUCH INTERACTIONS
+     * ==========================================
+     */
+    function getCanvasCoords(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: clientX - rect.left,
+        y: clientY - rect.top
+      };
+    }
+
+    function checkFlameTap(x, y) {
+      if (
+        x >= flameZone.x &&
+        x <= flameZone.x + flameZone.w &&
+        y >= flameZone.y &&
+        y <= flameZone.y + flameZone.h
+      ) {
+        toggleCandles();
+        return true;
+      }
+      return false;
+    }
+
+    canvas.addEventListener('mousemove', (e) => {
+      const pos = getCanvasCoords(e.clientX, e.clientY);
+      pointer.x = pos.x;
+      pointer.y = pos.y;
+      pointer.active = true;
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      pointer.active = false;
+    });
+
+    canvas.addEventListener('click', (e) => {
+      const pos = getCanvasCoords(e.clientX, e.clientY);
+      canvasHint.style.opacity = '0';
+      checkFlameTap(pos.x, pos.y);
+    });
+
+    canvas.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 0) return;
+      const touch = e.touches[0];
+      const pos = getCanvasCoords(touch.clientX, touch.clientY);
+      pointer.x = pos.x;
+      pointer.y = pos.y;
+      pointer.active = true;
+      canvasHint.style.opacity = '0';
+      checkFlameTap(pos.x, pos.y);
+    }, { passive: true });
+
+    canvas.addEventListener('touchmove', (e) => {
+      if (e.touches.length === 0) return;
+      const touch = e.touches[0];
+      const pos = getCanvasCoords(touch.clientX, touch.clientY);
+      pointer.x = pos.x;
+      pointer.y = pos.y;
+      pointer.active = true;
+    }, { passive: true });
+
+    canvas.addEventListener('touchend', () => {
+      pointer.active = false;
+    });
+
+    /**
+     * ==========================================
+     * 7. ANIMATION LOOP & BOOTSTRAP
+     * ==========================================
+     */
+    function animate() {
+      frameCount++;
+      ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+
+      // Update & draw cake body particles
+      for (let i = 0; i < cakeParticles.length; i++) {
+        cakeParticles[i].update();
+        cakeParticles[i].draw(ctx);
+      }
+
+      // Update & draw candle flame particles
+      for (let i = 0; i < flameParticles.length; i++) {
+        flameParticles[i].update();
+        flameParticles[i].draw(ctx);
+      }
+
+      // Update & draw smoke particles
+      for (let i = smokeParticles.length - 1; i >= 0; i--) {
+        smokeParticles[i].update();
+        smokeParticles[i].draw(ctx);
+        if (smokeParticles[i].alpha <= 0) {
+          smokeParticles.splice(i, 1);
+        }
+      }
+
+      // Update & draw pixel confetti
+      for (let i = confettiParticles.length - 1; i >= 0; i--) {
+        confettiParticles[i].update();
+        confettiParticles[i].draw(ctx);
+        if (confettiParticles[i].alpha <= 0 || confettiParticles[i].y > canvasHeight + 40) {
+          confettiParticles.splice(i, 1);
+        }
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    window.addEventListener('resize', () => {
+      try {
+        resizeCanvas();
+      } catch (err) {
+        console.error('Resize error:', err);
+      }
+    });
+
+    window.onload = function () {
+      try {
+        loadConfigFromSource();
+        syncUI();
+        updateCandleButtonUI();
+        resizeCanvas();
+        animate();
+      } catch (err) {
+        console.error('Initialization error:', err);
+      }
+    };
+  </script>
+
+</body></html>
